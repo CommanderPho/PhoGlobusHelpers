@@ -9,3 +9,6 @@ EXTERNAL/outputs
 .serena/project.local.yml
 .serena/project.yml
 .cursor/chats
+.change-clusters/.gitignore
+.change-clusters/clusters.json
+.change-clusters/README.md

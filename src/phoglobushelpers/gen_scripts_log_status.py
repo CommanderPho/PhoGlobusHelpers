@@ -1034,7 +1034,8 @@ def _build_session_log_browser_html(
 
     Static HTML/CSS/JS only. ``mousedown`` preventDefault keeps clicks from
     stealing VS Code editor focus. The widget is capped to the notebook cell
-    / viewport so log ``<pre>`` lines scroll inside ``.log-scroll``.
+    / viewport so log ``<pre>`` lines scroll inside ``.log-scroll``, starting
+    scrolled to the bottom.
 
     When ``file_df`` is provided, each log summary includes Slurm job ID, status,
     and Time Used from ``parse_debug_log_job_info``.
@@ -1181,6 +1182,18 @@ def _build_session_log_browser_html(
         "<script>(function () {"
         f'var root = document.getElementById("{browser_id}");'
         "if (!root) { return; }"
+        "function scrollLogsToEnd(scope) {"
+        "  var base = scope || root;"
+        "  base.querySelectorAll('.log-scroll').forEach(function (el) {"
+        "    el.scrollTop = el.scrollHeight;"
+        "  });"
+        "}"
+        "function scrollLogsToEndSoon(scope) {"
+        "  requestAnimationFrame(function () {"
+        "    scrollLogsToEnd(scope);"
+        "    requestAnimationFrame(function () { scrollLogsToEnd(scope); });"
+        "  });"
+        "}"
         "function setSession(idx) {"
         '  root.querySelectorAll("[data-session-idx]").forEach(function (el) {'
         '    var on = el.getAttribute("data-session-idx") === idx;'
@@ -1191,6 +1204,7 @@ def _build_session_log_browser_html(
         "      el.hidden = !on;"
         "    }"
         "  });"
+        "  scrollLogsToEndSoon(root);"
         "}"
         "function fitWidth() {"
         "  var cap = Math.max(640, (window.innerWidth || 1024) - 48);"
@@ -1200,6 +1214,7 @@ def _build_session_log_browser_html(
         "}"
         "fitWidth();"
         "window.addEventListener('resize', fitWidth);"
+        "scrollLogsToEndSoon(root);"
         'root.addEventListener("mousedown", function (e) {'
         '  var btn = e.target.closest("button[data-session-idx]");'
         "  if (!btn || !root.contains(btn)) { return; }"
@@ -1210,6 +1225,12 @@ def _build_session_log_browser_html(
         '  el.addEventListener("mousedown", function (e) {'
         '    if (e.target.closest(".log-action")) { return; }'
         "    e.preventDefault();"
+        "  });"
+        "});"
+        'root.querySelectorAll("details").forEach(function (el) {'
+        '  el.addEventListener("toggle", function () {'
+        "    if (!el.open) { return; }"
+        "    scrollLogsToEndSoon(el);"
         "  });"
         "});"
         'root.addEventListener("click", function (e) {'
@@ -1329,12 +1350,12 @@ def show_session_log_browser(
     display_in_notebook: bool = True,
     browser_html_path: Optional[PathLike] = None,
 ) -> pd.DataFrame:
-    """Display status table + left-tab session browser of recent logs.
+    """Display left-tab session browser of recent logs.
 
     Sessions are left-hand tabs (newest log mtime first). Each session tab
     contains one expanded accordion (``<details open>``) per ``.log`` (up to
     ``most_recent_n_logs`` files newer than ``cutoff_date``, default:
-    ``max_num_day_ago`` days before now).
+    ``max_num_day_ago`` days before now). Log panes start scrolled to the end.
 
     Rendered as static HTML so the browser does not steal VS Code focus
     (no ipywidgets Tab/Accordion/Textarea, no MutationObserver).
@@ -1356,7 +1377,8 @@ def show_session_log_browser(
     logs are present.
 
     Returns the session status DataFrame (enriched with ``job_id``, ``job_status``,
-    and ``time_used`` for the newest log per session when parseable).
+    and ``time_used`` for the newest log per session when parseable). The
+    DataFrame is not auto-displayed; assign and display it yourself if needed.
     """
     root_path = Path(root)
     resolved_cutoff = resolve_cutoff_date(
@@ -1376,12 +1398,6 @@ def show_session_log_browser(
         most_recent_n_logs=most_recent_n_logs,
         cutoff_date=resolved_cutoff,
     )
-    sessions_with_logs = set(recent_logs["parent_path"].unique()) if not recent_logs.empty else set()
-    if sessions_with_logs:
-        display_status = status_df[status_df["parent_path"].isin(sessions_with_logs)].copy()
-    else:
-        display_status = status_df.iloc[0:0].copy()
-    display(display_status)
 
     if not recent_logs.empty:
         html_fragment = _build_session_log_browser_html(
