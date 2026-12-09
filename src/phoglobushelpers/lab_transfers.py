@@ -41,7 +41,8 @@ def _print_task_ids(path_df: pd.DataFrame) -> None:
     print("Submitted Globus task id(s):")
     for task_id in task_ids:
         print(f"  {task_id}")
-    print("Check status with: uv run python scripts/globus_task_status.py <task_id>")
+    ids_arg = " ".join(str(task_id) for task_id in task_ids)
+    print(f"Check status with: uv run python scripts/globus_task_status.py {ids_arg}")
 
 
 def copy_gen_scripts_logs(
