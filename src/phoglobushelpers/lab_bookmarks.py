@@ -115,6 +115,12 @@ apogee_collected_figures_folder_bookmark = Bookmark(
     endpoint_id=EP_APOGEE_K,
     path="/K/scratch/collected_figures/",
 )
+apogee_data_folder_bookmark = Bookmark(
+    bookmark_id="",
+    name="Apogee - W - Data",
+    endpoint_id=EP_APOGEE_LEGACY,
+    path="/W/Data/",
+)
 
 lab_RDLU0039_CollectedOutputs = Bookmark(
     bookmark_id="2cd4df1e-3f94-11ef-9638-453c3ae125a5",
@@ -202,6 +208,7 @@ _DEST_PROFILES: Dict[DestName, DestProfile] = {
         name="apogee",
         gen_scripts=apogee_gen_scripts_folder_bookmark,
         collected_outputs=apogee_collected_outputs_folder_bookmark,
+        data=apogee_data_folder_bookmark,
         collected_figures=apogee_collected_figures_folder_bookmark,
     ),
     "lab": DestProfile(
