@@ -34,6 +34,7 @@ def _ensure_connector(
 
 
 def _print_task_ids(path_df: pd.DataFrame) -> None:
+    """Print submitted task ids. Async status command comes from batch_transfer_files."""
     task_ids = list(path_df.attrs.get("globus_task_ids") or [])
     if not task_ids:
         print("No Globus task ids (dry-run or empty transfer).")
@@ -41,8 +42,6 @@ def _print_task_ids(path_df: pd.DataFrame) -> None:
     print("Submitted Globus task id(s):")
     for task_id in task_ids:
         print(f"  {task_id}")
-    ids_arg = " ".join(str(task_id) for task_id in task_ids)
-    print(f"Check status with: uv run python scripts/globus_task_status.py {ids_arg}")
 
 
 def copy_gen_scripts_logs(

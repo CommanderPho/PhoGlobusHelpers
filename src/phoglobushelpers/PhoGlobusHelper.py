@@ -495,6 +495,9 @@ class GlobusConnector:
             print("All transfers completed successfully.")
             return pending_tasks, (completed_tasks, failed_tasks)
         else:
+            if pending_tasks:
+                ids_arg = " ".join(pending_tasks.keys())
+                print(f"Check status with: uv run python scripts/globus_task_status.py {ids_arg}")
             return pending_tasks
         
 
