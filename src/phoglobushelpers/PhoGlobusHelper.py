@@ -96,6 +96,14 @@ def _scope_requirements_from_scopes(scopes: Optional[Union[str, List[str]]]) -> 
     return requirements
 
 
+def _task_from_api_item(item: Any) -> Task:
+    """Build a Task from a Transfer API dict, ignoring unknown/newer fields."""
+    raw = dict(item.data) if hasattr(item, "data") else dict(item)
+    raw["DATA_TYPE"] = raw.get("DATA_TYPE") or "task"
+    known = {f.name for f in Task.__attrs_attrs__}
+    return Task(**{k: v for k, v in raw.items() if k in known})
+
+
 class KnownEndpoints:
     globus_endpoint_gl_homedir:str='e0370902-9f48-11e9-821b-02b7a92d8e58'
     globus_endpoint_kdiba_lab_turbo:str='8c185a84-5c61-4bbc-b12b-11430e20010f'
@@ -148,18 +156,34 @@ class GlobusConnector:
     CLIENT_ID = '769d24e1-d1cc-4198-9ff7-2626485da449'
     APP_NAME = 'PhoGlobusHelpers'
     DEFAULT_SCOPES = 'openid profile email urn:globus:auth:scope:transfer.api.globus.org:all'
+    HEADLESS_LOGIN_HINT = (
+        "No usable Globus tokens in the UserApp JSON cache. "
+        "Run once interactively to login, e.g. "
+        "`GlobusConnector.login_and_get_transfer_client(interactive=True)` "
+        "or `uv run python scripts/copy_gen_scripts_logs.py --login`."
+    )
 
     # authorizer = field(init=False, default=None)
     transfer_client: TransferClient = field() #, default=None) # TransferClient
     app: Optional[UserApp] = field(default=None)
+    interactive: bool = field(default=True)
 
 
     @classmethod
-    def login_and_get_transfer_client(cls, *, scopes: Optional[Union[str, List[str]]] = None, copy_to_clipboard=True):
+    def login_and_get_transfer_client(
+        cls,
+        *,
+        scopes: Optional[Union[str, List[str]]] = None,
+        copy_to_clipboard=True,
+        interactive: bool = True,
+    ):
         """Login and return a GlobusConnector.
 
         Tries UserApp local-server login (browser + cached refresh tokens) first.
         Falls back to the Native App auth-code copy/paste flow if that fails.
+
+        When ``interactive=False``, only cached UserApp tokens are used; missing or
+        expired tokens raise RuntimeError instead of opening a browser or prompting.
 
         Default scopes:
             'openid profile email urn:globus:auth:scope:transfer.api.globus.org:all'
@@ -167,17 +191,27 @@ class GlobusConnector:
         if scopes is None:
             scopes = cls.DEFAULT_SCOPES
         try:
-            transfer_client, app = cls._login_via_user_app(scopes=scopes)
-            return cls(transfer_client=transfer_client, app=app)
+            transfer_client, app = cls._login_via_user_app(scopes=scopes, interactive=interactive)
+            return cls(transfer_client=transfer_client, app=app, interactive=interactive)
         except Exception as err:
+            if not interactive:
+                raise
             print(f"Browser/local-server login failed ({err}). Falling back to copy/paste auth code.")
             transfer_client = cls._login_via_auth_code(scopes=scopes, copy_to_clipboard=copy_to_clipboard)
-            return cls(transfer_client=transfer_client, app=None)
+            return cls(transfer_client=transfer_client, app=None, interactive=interactive)
 
 
     @classmethod
-    def _login_via_user_app(cls, *, scopes: Union[str, List[str]]) -> Tuple[TransferClient, UserApp]:
-        """Browser local-server login with JSON-cached refresh tokens."""
+    def _login_via_user_app(
+        cls,
+        *,
+        scopes: Union[str, List[str]],
+        interactive: bool = True,
+    ) -> Tuple[TransferClient, UserApp]:
+        """UserApp login with JSON-cached refresh tokens.
+
+        When ``interactive=False``, refuse to start a browser/local-server flow.
+        """
         config = GlobusAppConfig(
             login_flow_manager="local-server",
             token_storage="json",
@@ -189,8 +223,11 @@ class GlobusConnector:
             config=config,
             scope_requirements=_scope_requirements_from_scopes(scopes),
         )
+        if app.login_required():
+            if not interactive:
+                raise RuntimeError(cls.HEADLESS_LOGIN_HINT)
+            app.login()
         transfer_client = TransferClient(app=app)
-        app.login()
         return transfer_client, app
 
 
@@ -235,6 +272,11 @@ class GlobusConnector:
 
     def _relogin_for_consent(self, required_scopes: Union[str, List[str]], *, copy_to_clipboard=True) -> None:
         """Acquire additional ConsentRequired scopes and update this connector in place."""
+        if not self.interactive:
+            raise RuntimeError(
+                "Additional Globus collection consent is required, but this connector "
+                f"was created with interactive=False. {self.HEADLESS_LOGIN_HINT}"
+            )
         if self.app is not None:
             self.app.add_scope_requirements(_scope_requirements_from_scopes(required_scopes))
             try:
@@ -245,9 +287,14 @@ class GlobusConnector:
                 self.transfer_client = type(self)._login_via_auth_code(scopes=required_scopes, copy_to_clipboard=copy_to_clipboard)
                 self.app = None
                 return
-        extra = type(self).login_and_get_transfer_client(scopes=required_scopes, copy_to_clipboard=copy_to_clipboard)
+        extra = type(self).login_and_get_transfer_client(
+            scopes=required_scopes,
+            copy_to_clipboard=copy_to_clipboard,
+            interactive=True,
+        )
         self.transfer_client = extra.transfer_client
         self.app = extra.app
+        self.interactive = extra.interactive
 
 
     def list_endpoints(self):
@@ -286,13 +333,63 @@ class GlobusConnector:
         # Initialize the TaskList object
         tasks_list = TaskList(
             DATA_TYPE=response_dict['DATA_TYPE'],
-            DATA=[Task(**item) for item in response_dict['DATA']],
+            DATA=[_task_from_api_item(item) for item in response_dict['DATA']],
             length=response_dict['length'],
             limit=response_dict['limit'],
             offset=response_dict['offset'],
             total=response_dict['total']
         )
         return tasks_list
+
+
+    def get_task(self, task_id: str) -> Task:
+        """Fetch a single Globus transfer task by id."""
+        return _task_from_api_item(self.transfer_client.get_task(task_id))
+
+
+    def get_task_status(self, task_id: str) -> Dict[str, Any]:
+        """Return a compact status dict for a transfer task."""
+        task = self.get_task(task_id)
+        fatal = None
+        if task.fatal_error is not None:
+            if isinstance(task.fatal_error, FatalError):
+                fatal = {"code": task.fatal_error.code, "description": task.fatal_error.description}
+            else:
+                fatal = task.fatal_error
+        return {
+            "task_id": task.task_id,
+            "status": task.status,
+            "nice_status": task.nice_status,
+            "nice_status_short_description": task.nice_status_short_description,
+            "label": task.label,
+            "files": task.files,
+            "files_transferred": task.files_transferred,
+            "files_skipped": task.files_skipped,
+            "bytes_transferred": task.bytes_transferred,
+            "is_paused": task.is_paused,
+            "request_time": task.request_time,
+            "completion_time": task.completion_time,
+            "fatal_error": fatal,
+        }
+
+
+    def print_task_status(self, task_id: str) -> Dict[str, Any]:
+        """Print and return compact status for a transfer task."""
+        status = self.get_task_status(task_id)
+        label = status.get("label") or ""
+        nice = status.get("nice_status") or status.get("nice_status_short_description") or ""
+        print(
+            f"[{status['task_id']}] {status['status']}"
+            + (f" ({nice})" if nice else "")
+            + (f" — {label}" if label else "")
+        )
+        print(
+            f"  files={status['files']} transferred={status['files_transferred']} "
+            f"skipped={status['files_skipped']} bytes={status['bytes_transferred']}"
+        )
+        if status.get("fatal_error"):
+            print(f"  fatal_error={status['fatal_error']}")
+        return status
 
 
     def batch_transfer_files(self, source_endpoint:str, destination_endpoint:str, filelist_source:List[str], filelist_dest:List[str], label: str = "Batch Transfer", batch_size: int = 1000, synchronous_wait:bool=False, max_single_file_wait_time_seconds=60, preserve_timestamp: bool = False):
@@ -530,8 +627,8 @@ class GlobusConnector:
             start_date = DAY_DATE_STR
             
         if active_remote_gen_scripts_bookmark is None:
-            lab_Greatlakes_gen_scripts = Bookmark(bookmark_id='99efa634-3ead-11ef-888b-2b3122c1d121', name='Greatlakes gen_scripts', endpoint_id='8c185a84-5c61-4bbc-b12b-11430e20010f', path='/umms-kdiba/Data/Output/gen_scripts/')
-            active_remote_gen_scripts_bookmark = lab_Greatlakes_gen_scripts
+            from phoglobushelpers.lab_bookmarks import get_remote_profile
+            active_remote_gen_scripts_bookmark = get_remote_profile("scratch").gen_scripts
 
         log_file_list: FileList = self.list_files(endpoint=active_remote_gen_scripts_bookmark.endpoint_id, path=active_remote_gen_scripts_bookmark.path, start_date=start_date, end_date=None, should_list_recursively=True, max_depth=1, filter="name:~*.log,~*.err,~*.out")
         all_log_file_df: pd.DataFrame = log_file_list.to_dataframe() #.columns
@@ -554,9 +651,8 @@ class GlobusConnector:
             start_date = DAY_DATE_STR
             
         if active_remote_collected_outputs_bookmark is None:
-            lab_Turbo_collected_outputs_bookmark = Bookmark(bookmark_id='91181e28-f90d-11ee-9222-472b0fe4395a', name='KDIBA Lab Turbo - collected_outputs', endpoint_id='8c185a84-5c61-4bbc-b12b-11430e20010f', path='/umms-kdiba/Data/Output/collected_outputs/')
-            # lab_Greatlakes_gen_scripts = Bookmark(bookmark_id='99efa634-3ead-11ef-888b-2b3122c1d121', name='Greatlakes gen_scripts', endpoint_id='8c185a84-5c61-4bbc-b12b-11430e20010f', path='/umms-kdiba/Data/Output/gen_scripts/')
-            active_remote_collected_outputs_bookmark = lab_Turbo_collected_outputs_bookmark
+            from phoglobushelpers.lab_bookmarks import get_remote_profile
+            active_remote_collected_outputs_bookmark = get_remote_profile("scratch").collected_outputs
         file_list: FileList = self.list_files(endpoint=active_remote_collected_outputs_bookmark.endpoint_id, path=active_remote_collected_outputs_bookmark.path, start_date=start_date, end_date=None, should_list_recursively=True, max_depth=2, filter=filter)
         all_file_df: pd.DataFrame = file_list.to_dataframe() #.columns
         
@@ -707,10 +803,11 @@ class GlobusConnector:
             transfer_path_df = connect_man.perform_copy_files(..., dry_run=True)
         """
         path_df = self.build_copy_path_df(active_file_df, transfer)
+        path_df.attrs["globus_task_ids"] = []
         if dry_run:
             return path_df
 
-        self.batch_transfer_files(
+        batch_result = self.batch_transfer_files(
             source_endpoint=transfer.source_endpoint.endpoint_id,
             destination_endpoint=transfer.dest_endpoint.endpoint_id,
             filelist_source=path_df["source_path"].tolist(),
@@ -720,7 +817,13 @@ class GlobusConnector:
             preserve_timestamp=preserve_timestamp,
         )
         if synchronous_wait:
+            pending_tasks, _completed_failed = batch_result
+            task_ids = list(pending_tasks.keys())
             self.apply_local_file_timestamps(path_df)
+        else:
+            pending_tasks = batch_result
+            task_ids = list(pending_tasks.keys())
+        path_df.attrs["globus_task_ids"] = task_ids
         return path_df
 
 

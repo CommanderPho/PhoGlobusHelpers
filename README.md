@@ -10,6 +10,31 @@ To get started, just run `uv sync --all` in your terminal.
 - [Globus FUSE Mount](docs/globus_fuse_mount.md) - Learn how to mount remote Globus endpoints locally using FUSE.
 - [Globus Notes](docs/GlobusNotes.md) - Installing/Configuring Globus Connect Personal on Linux and transferring files.
 
+## Headless Great Lakes transfers
+
+Programmatic Scratch→Apogee (default) copies that match the notebook tags `run-copy-logs` and `run-copy-collected-outputs`.
+
+**One-time interactive login** (caches UserApp refresh tokens on this machine):
+
+```bash
+uv run python scripts/copy_gen_scripts_logs.py --login --dry-run
+```
+
+**Submit transfers and exit** (uses cached tokens; no browser):
+
+```bash
+uv run python scripts/copy_gen_scripts_logs.py
+uv run python scripts/copy_collected_outputs.py --filter "name:~*.csv,~*.png"
+```
+
+**Check task status:**
+
+```bash
+uv run python scripts/globus_task_status.py <task_id>
+```
+
+Library entry points: `phoglobushelpers.lab_transfers.copy_gen_scripts_logs` / `copy_collected_outputs`, bookmark profiles in `phoglobushelpers.lab_bookmarks`. CLI flags: `--source scratch|turbo`, `--dest apogee|lab|rmbp`, `--dry-run`, `--wait`, `--login`.
+
 
 ## TODO
 - [ ] authentication for FUSE mount should follow the newer https://globus-sdk-python.readthedocs.io/en/stable/authorization/globus_app/apps.html pattern rather than the older fair-research-use pattern.
